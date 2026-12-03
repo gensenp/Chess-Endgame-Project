@@ -14,6 +14,7 @@ after that -- and compared on identical positions with identical timing.
     python -m benchmark.harness compare 4     # minimax vs alpha-beta
 """
 
+import functools
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -21,7 +22,7 @@ from typing import Callable, Optional
 import chess
 
 from benchmark.positions import POSITIONS
-from engine.search import mate_in, search, search_alphabeta
+from engine.search import mate_in, search, search_alphabeta, search_ordered
 
 
 @dataclass
@@ -90,33 +91,40 @@ def print_table(results) -> None:
         )
 
 
-def compare(depth: int = 3, names=None) -> None:
-    """Minimax against alpha-beta on identical positions.
+ALGORITHMS = [
+    ("minimax", search),
+    ("alpha-beta", search_alphabeta),
+    ("ordered", functools.partial(search_ordered, use_captures=True,
+                                  use_killers=True, use_checks=True)),
+]
 
-    Prints the node counts side by side with the saving, and -- the part that
-    matters more than the speed -- whether the two agreed on the move and the
-    score. Pruning that changes the answer is a bug, not an optimisation, so
-    this column should read "ok" on every row or the numbers above it mean
-    nothing.
+
+def compare(depth: int = 3, names=None) -> None:
+    """Every algorithm on identical positions, node counts side by side.
+
+    The `score` column is the verification that matters. Pruning and ordering
+    are allowed to change how long the answer takes and which of several
+    equally-good moves comes back; they are not allowed to change the score.
+    A "DIFFER" there is a bug. A differing move with an equal score is not.
     """
-    header = (f"{'position':22} {'minimax':>12} {'alpha-beta':>12} {'saved':>7} "
-              f"{'speedup':>8} {'move':>6} {'agree':>6}")
+    labels = [n for n, _ in ALGORITHMS]
+    header = f"{'position':22}" + "".join(f"{l:>12}" for l in labels) + f"{'ord saved':>11}{'score':>9}"
     print(f"depth {depth}")
     print(header)
     print("-" * len(header))
-    tot_mm = tot_ab = 0
+    totals = {l: 0 for l in labels}
     for name in (names or POSITIONS):
-        mm = run_position(name, search, depth)
-        ab = run_position(name, search_alphabeta, depth)
-        tot_mm += mm.nodes
-        tot_ab += ab.nodes
-        agree = "ok" if (mm.move, mm.score) == (ab.move, ab.score) else "DIFFER"
-        saved = 1 - ab.nodes / mm.nodes
-        print(f"{name:22} {mm.nodes:12,d} {ab.nodes:12,d} {saved:6.1%} "
-              f"{mm.nodes / ab.nodes:7.2f}x {ab.san:>6} {agree:>6}")
+        results = [(l, run_position(name, fn, depth)) for l, fn in ALGORITHMS]
+        for l, r in results:
+            totals[l] += r.nodes
+        scores = {r.score for _, r in results}
+        agree = "ok" if len(scores) == 1 else "DIFFER"
+        base, best = results[1][1].nodes, results[-1][1].nodes
+        row = f"{name:22}" + "".join(f"{r.nodes:12,d}" for _, r in results)
+        print(row + f"{1 - best / base:10.1%}{agree:>9}")
     print("-" * len(header))
-    print(f"{'TOTAL':22} {tot_mm:12,d} {tot_ab:12,d} {1 - tot_ab / tot_mm:6.1%} "
-          f"{tot_mm / tot_ab:7.2f}x")
+    print(f"{'TOTAL':22}" + "".join(f"{totals[l]:12,d}" for l in labels)
+          + f"{1 - totals[labels[-1]] / totals[labels[1]]:10.1%}")
 
 
 def branching_factor(nodes: int, depth: int) -> float:

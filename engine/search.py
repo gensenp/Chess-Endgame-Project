@@ -254,3 +254,213 @@ def search_alphabeta(board: chess.Board, depth: int):
                 beta = min(beta, best_score)
 
     return best_move, best_score, stats.nodes
+
+
+# ---------------------------------------------------------------------------
+# Move ordering
+# ---------------------------------------------------------------------------
+#
+# Alpha-beta prunes a sibling only once something better is already known, so
+# everything depends on meeting the good move early. Unordered, this engine
+# reaches an effective branching factor of about 5-6 where the sqrt(b) bound
+# predicts about 3.2; ordering is the attempt to close that gap.
+#
+# Three heuristics, measurable separately so each can be shown to earn its
+# place (or not):
+#
+#   captures  MVV-LVA -- try taking the most valuable victim with the least
+#             valuable attacker first. Standard, and worth almost nothing on
+#             THIS test set, because none of the endgame positions contains a
+#             single legal capture. Implemented anyway, since it costs little
+#             and the contact-material positions will need it.
+#   killers   Two quiet moves per ply that caused a cutoff in a sibling node.
+#             A move that refuted one line usually refutes its neighbours.
+#   checks    Forcing moves, tried before other quiet moves. Not in the
+#             original plan, added because in a mating endgame nearly every
+#             good move is a check and the other two heuristics are close to
+#             silent here.
+
+from engine.evaluate import PIECE_VALUES
+
+# Ordering bands, far enough apart that no within-band score can cross them.
+_CAPTURE_BASE = 1_000_000
+_PROMO_BASE = 900_000
+_KILLER_1 = 800_000
+_KILLER_2 = 700_000
+_CHECK_BASE = 600_000
+
+MAX_PLY = 64
+
+
+class Killers:
+    """Two killer moves per ply.
+
+    Two rather than one because the best quiet refutation is often not unique,
+    and keeping a second slot costs nothing. A new killer displaces the older
+    one instead of overwriting the better one.
+    """
+
+    def __init__(self, max_ply: int = MAX_PLY) -> None:
+        self.table = [[None, None] for _ in range(max_ply)]
+
+    def add(self, ply: int, move: chess.Move) -> None:
+        if ply >= len(self.table):
+            return
+        slot = self.table[ply]
+        if slot[0] != move:
+            slot[1] = slot[0]
+            slot[0] = move
+
+    def get(self, ply: int):
+        return self.table[ply] if ply < len(self.table) else (None, None)
+
+
+def mvv_lva(board: chess.Board, move: chess.Move) -> int:
+    """Most Valuable Victim - Least Valuable Attacker.
+
+    Capturing a queen with a pawn is tried before capturing a pawn with a
+    queen: the first is far more likely to be good, and trying it first is
+    what makes the cutoff happen early.
+    """
+    attacker = board.piece_type_at(move.from_square)
+    victim = board.piece_type_at(move.to_square)
+    if victim is None:                      # en passant: the victim is a pawn
+        victim = chess.PAWN
+    return PIECE_VALUES[victim] * 10 - PIECE_VALUES[attacker]
+
+
+def order_moves(
+    board: chess.Board,
+    moves: list,
+    ply: int,
+    killers=None,
+    use_captures: bool = True,
+    use_killers: bool = True,
+    use_checks: bool = False,
+) -> list:
+    """Sort `moves` best-first. The sort is stable, so moves that score equally
+    keep python-chess's generation order and the search stays deterministic."""
+    k1 = k2 = None
+    if use_killers and killers is not None:
+        k1, k2 = killers.get(ply)
+
+    def score(move: chess.Move) -> int:
+        if use_captures and board.is_capture(move):
+            return _CAPTURE_BASE + mvv_lva(board, move)
+        if move.promotion:
+            return _PROMO_BASE + PIECE_VALUES[move.promotion]
+        if use_killers:
+            if move == k1:
+                return _KILLER_1
+            if move == k2:
+                return _KILLER_2
+        if use_checks and board.gives_check(move):
+            return _CHECK_BASE
+        return 0
+
+    return sorted(moves, key=score, reverse=True)
+
+
+def alphabeta_ordered(
+    board: chess.Board,
+    depth: int,
+    stats: SearchStats,
+    ply: int = 0,
+    alpha: int = -INFINITY,
+    beta: int = INFINITY,
+    killers=None,
+    opts: dict = None,
+) -> int:
+    """Alpha-beta with the move ordering above. Same value as minimax, always.
+
+    The move it eventually picks at the root may differ from minimax's when
+    several moves share the best score, because ordering changes which of them
+    is examined first. That is not an error -- see search_ordered().
+    """
+    stats.nodes += 1
+    opts = opts or {}
+
+    if board.is_game_over():
+        return terminal_score(board, ply)
+    if depth == 0:
+        return evaluate(board)
+
+    moves = order_moves(board, list(board.legal_moves), ply, killers, **opts)
+
+    if board.turn == chess.WHITE:
+        value = -INFINITY
+        for move in moves:
+            board.push(move)
+            score = alphabeta_ordered(board, depth - 1, stats, ply + 1, alpha, beta, killers, opts)
+            board.pop()
+            if score > value:
+                value = score
+            if value >= beta:
+                # Only quiet moves become killers. A capture is already sorted
+                # high by MVV-LVA, so storing it would waste a slot.
+                if killers is not None and not board.is_capture(move):
+                    killers.add(ply, move)
+                return value
+            if value > alpha:
+                alpha = value
+        return value
+
+    value = INFINITY
+    for move in moves:
+        board.push(move)
+        score = alphabeta_ordered(board, depth - 1, stats, ply + 1, alpha, beta, killers, opts)
+        board.pop()
+        if score < value:
+            value = score
+        if value <= alpha:
+            if killers is not None and not board.is_capture(move):
+                killers.add(ply, move)
+            return value
+        if value < beta:
+            beta = value
+    return value
+
+
+def search_ordered(board: chess.Board, depth: int, **opts):
+    """Alpha-beta with move ordering. Returns (move, score, nodes).
+
+    `opts` selects which heuristics are active (use_captures, use_killers,
+    use_checks), so each can be measured on its own rather than assumed to
+    help.
+
+    On verification: this returns the same SCORE as minimax, but not
+    necessarily the same MOVE. When several moves share the best score --
+    routine in a won endgame, where many moves preserve the win -- the one
+    returned is whichever was examined first, and ordering changes that. The
+    right check is that the scores agree, not the moves.
+    """
+    if depth < 1:
+        raise ValueError(f"depth must be at least 1, got {depth}")
+
+    stats = SearchStats()
+    stats.nodes += 1
+    board = board.copy()
+
+    if board.is_game_over():
+        return None, terminal_score(board, 0), stats.nodes
+
+    killers = Killers()
+    white_to_move = board.turn == chess.WHITE
+    best_move = None
+    alpha, beta = -INFINITY, INFINITY
+    best_score = -INFINITY if white_to_move else INFINITY
+
+    for move in order_moves(board, list(board.legal_moves), 0, killers, **opts):
+        board.push(move)
+        score = alphabeta_ordered(board, depth - 1, stats, 1, alpha, beta, killers, opts)
+        board.pop()
+        if white_to_move:
+            if score > best_score:
+                best_score, best_move = score, move
+                alpha = max(alpha, best_score)
+        else:
+            if score < best_score:
+                best_score, best_move = score, move
+                beta = min(beta, best_score)
+
+    return best_move, best_score, stats.nodes

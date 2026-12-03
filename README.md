@@ -10,7 +10,7 @@ and something to be measured by.
 ```
 engine/
   evaluate.py     static evaluation (material now, piece-square tables next)
-  search.py       minimax and alpha-beta, both with a depth cutoff
+  search.py       minimax, alpha-beta, and alpha-beta with move ordering
 benchmark/
   positions.py    the named FEN test set
   harness.py      runs a search function, returns move / score / nodes / time
@@ -39,7 +39,7 @@ Benchmark every position at depth 3:
 python -m benchmark.harness            # depth 3, all positions
 python -m benchmark.harness 4          # depth 4, all positions
 python -m benchmark.harness 4 KQK      # depth 4, one position
-python -m benchmark.harness compare 4  # minimax vs alpha-beta node counts
+python -m benchmark.harness compare 4  # all three algorithms, node counts
 ```
 
 From Python:
@@ -88,8 +88,13 @@ Headline numbers (10 positions, totals):
 | 4 | 68,625 | 8,682 | 87.3% | 7.9x |
 | 5 | 1,243,046 | 102,985 | 91.7% | 12.1x |
 
-Not done yet: piece-square tables, move ordering, iterative deepening,
-quiescence search, transposition tables, MCTS, and the notebook.
+Move ordering (MVV-LVA, killer moves, checks-first) is implemented and
+returns the same score as minimax at every depth, but buys only 8-9% on this
+test set. The reason is in "Known limits" below and it is the most useful
+result so far.
+
+Not done yet: piece-square tables, iterative deepening, quiescence search,
+transposition tables, MCTS, and the notebook.
 
 ### Known limits
 
@@ -102,5 +107,27 @@ on purpose: they are what the next evaluation change has to fix.
 Alpha-beta here searches moves in whatever order `board.legal_moves` yields,
 which is close to arbitrary. Measured effective branching factor drops from
 about 11-13 to about 5-7 -- roughly b/2, not the b -> sqrt(b) that perfect
-ordering would give (~3.2 here). Closing that gap is what move ordering is
-for, and it is the next thing to build.
+ordering would give (~3.2 here).
+
+Move ordering does *not* close that gap here, and the reason is the
+evaluation function rather than the ordering code. A material-only
+evaluation assigns the **same score to every non-terminal leaf** in a bare
+endgame: of KQK's 14,922 leaves at depth 4, 14,582 score exactly +900 and
+the rest are terminal. KRK and KPK likewise have exactly one distinct leaf
+value. Alpha-beta prunes a move only once a sibling is known to be better,
+so when every line evaluates identically there is nothing to find early and
+no ordering can help.
+
+The controlled comparison is `KRKP`, the one position whose evaluation takes
+8 distinct leaf values because captures change the material. Identical
+ordering code there saves 50-58%, rising with depth, against 8-9% everywhere
+else:
+
+| position | depth 4 | depth 5 | depth 6 |
+|---|---|---|---|
+| all ten (total) | 7.6% | 9.1% | 9.4% |
+| `KRKP` alone | 50.1% | 55.3% | 58.3% |
+
+So move ordering is bounded by how well the evaluation function
+discriminates between positions. Piece-square tables are not only a strength
+improvement; they are what makes ordering and pruning work at all here.

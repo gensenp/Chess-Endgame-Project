@@ -9,7 +9,7 @@ and something to be measured by.
 
 ```
 engine/
-  evaluate.py     static evaluation (material now, piece-square tables next)
+  evaluate.py     static evaluation: material + piece-square tables
   search.py       minimax, alpha-beta, and alpha-beta with move ordering
 benchmark/
   positions.py    the named FEN test set
@@ -88,21 +88,35 @@ Headline numbers (10 positions, totals):
 | 4 | 68,625 | 8,682 | 87.3% | 7.9x |
 | 5 | 1,243,046 | 102,985 | 91.7% | 12.1x |
 
-Move ordering (MVV-LVA, killer moves, checks-first) is implemented and
-returns the same score as minimax at every depth, but buys only 8-9% on this
-test set. The reason is in "Known limits" below and it is the most useful
-result so far.
+Piece-square tables are implemented, and the experiment they were added for
+confirms the hypothesis: move ordering went from saving **9.1%** to saving
+**50.9%** on the same positions with the same ordering code, purely because
+the evaluation can now tell leaves apart (1 distinct leaf value per position
+became 21-31).
 
-Not done yet: piece-square tables, iterative deepening, quiescence search,
-transposition tables, MCTS, and the notebook.
+Not done yet: iterative deepening, transposition tables, MCTS, the notebook.
+
+### Two things the PST result complicates
+
+**The old alpha-beta node counts were flattered by the flat evaluation.**
+Unordered alpha-beta expands *more* nodes with PSTs (102,985 -> 238,476 at
+depth 5) rather than fewer. With a flat evaluation every sibling ties, and
+`value >= beta` fires on equality, so a large share of the old cutoffs were
+ties rather than refutations. Pruning against a constant function is not the
+same phenomenon as pruning against a real one.
+
+**PSTs did not fix the thing they were supposed to fix.** `KPK` is won and
+`KPK_draw` is drawn, and after PSTs the search still prefers the drawn one
+(+125 against +75). A piece-square table is a sum of independent per-piece
+terms, so it cannot represent the opposition, which is a *relation* between
+the two kings rather than a property of either king's square. No table over
+single squares can express it.
 
 ### Known limits
 
-Material-only evaluation cannot tell `KPK` (won) from `KPK_draw` (drawn) --
-both report +100 -- because the difference is the opposition, not the
-material. `KBNK` has a mate about 30 plies away, which plain minimax will
-never reach, so it returns a flat +600 and wanders. Both are in the test set
-on purpose: they are what the next evaluation change has to fix.
+`KPK` (won) and `KPK_draw` (drawn) are still not told apart -- see above.
+`KBNK` has a mate about 30 plies away, which no reachable depth finds, so it
+still wanders.
 
 Alpha-beta here searches moves in whatever order `board.legal_moves` yields,
 which is close to arbitrary. Measured effective branching factor drops from

@@ -67,10 +67,52 @@ POSITIONS = {
 }
 
 
+
+# ---------------------------------------------------------------------------
+# Contact material
+# ---------------------------------------------------------------------------
+#
+# Every position in POSITIONS above is a bare endgame in which the pieces
+# never touch: not one of them contains a single legal capture. That was a
+# consequence of cutting scope to small endgames, and it made quiescence
+# search untestable -- with no captures it expands no extra nodes and changes
+# nothing.
+#
+# These positions put two to three pieces per side in contact, so captures and
+# recaptures exist. They are kept in a SEPARATE dict so that every node count
+# measured against POSITIONS stays comparable with the numbers reported in the
+# milestone; ALL_POSITIONS is the union for when the whole set is wanted.
+
+CONTACT_POSITIONS = {
+    # Rook against rook, en prise to each other. The simplest position where
+    # a search has to evaluate an exchange rather than a quiet move.
+    "KRKR": "8/8/4k3/8/8/4K3/3r4/3R4 w - - 0 1",
+
+    # Queen against rook, likewise in contact.
+    "KQKR": "8/8/4k3/8/8/4K3/3r4/3Q4 w - - 0 1",
+
+    # Horizon effect, the clean case. Qxd4+ wins a rook and loses the queen to
+    # Kxd4. At depth 1 a fixed-depth search plays it and scores the position
+    # +845, against a true +365: it is a queen up at its horizon and never
+    # sees the recapture. Quiescence search at the same depth plays Qf3.
+    "horizon_queen": "8/8/8/2k5/3r4/8/8/3QK3 w - - 0 1",
+
+    # The same trap with a spare tempo move available, which pushes the
+    # misjudgement out to depth 3 before quiescence corrects it.
+    "horizon_deep": "8/8/8/2k5/3r4/8/7P/3QK3 w - - 0 1",
+
+    # Rook takes a knight defended by the king: a smaller version of the same
+    # error, worth 200 rather than 400.
+    "horizon_rook": "8/8/8/2k5/3n4/8/8/3RK3 w - - 0 1",
+}
+
+ALL_POSITIONS = {**POSITIONS, **CONTACT_POSITIONS}
+
+
 def _print_all() -> None:
     import chess
 
-    for name, fen in POSITIONS.items():
+    for name, fen in ALL_POSITIONS.items():
         board = chess.Board(fen)
         side = "White" if board.turn == chess.WHITE else "Black"
         print(f"--- {name} --- ({side} to move)")

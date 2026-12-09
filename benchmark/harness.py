@@ -11,7 +11,8 @@ after that -- and compared on identical positions with identical timing.
     python -m benchmark.harness               # all positions, depth 3
     python -m benchmark.harness 4             # all positions, depth 4
     python -m benchmark.harness 4 KQK KRK     # just those two
-    python -m benchmark.harness compare 4     # minimax vs alpha-beta
+    python -m benchmark.harness compare 4     # all three algorithms
+    python -m benchmark.harness horizon       # horizon effect, with and without
 """
 
 import functools
@@ -21,8 +22,8 @@ from typing import Callable, Optional
 
 import chess
 
-from benchmark.positions import POSITIONS
-from engine.search import mate_in, search, search_alphabeta, search_ordered
+from benchmark.positions import ALL_POSITIONS, CONTACT_POSITIONS, POSITIONS
+from engine.search import mate_in, search, search_alphabeta, search_ordered, search_q
 
 
 @dataclass
@@ -46,7 +47,7 @@ class Result:
         """The move in algebraic notation, which needs the position back."""
         if self.move is None:
             return "-"
-        return chess.Board(POSITIONS[self.name]).san(self.move)
+        return chess.Board(ALL_POSITIONS[self.name]).san(self.move)
 
 
 def run(
@@ -69,7 +70,7 @@ def run(
 
 def run_position(name: str, search_fn=search, depth: int = 3) -> Result:
     """Same as run(), but looks the FEN up in the benchmark set by name."""
-    return run(chess.Board(POSITIONS[name]), search_fn, depth, name)
+    return run(chess.Board(ALL_POSITIONS[name]), search_fn, depth, name)
 
 
 def run_all(search_fn=search, depth: int = 3, names=None) -> list:
@@ -127,6 +128,36 @@ def compare(depth: int = 3, names=None) -> None:
           + f"{1 - totals[labels[-1]] / totals[labels[1]]:10.1%}")
 
 
+def horizon(depth_range=(1, 2, 3, 4), names=None) -> None:
+    """Show the horizon effect as a controlled before-and-after.
+
+    Same position, same depth, same ordering; the only difference is whether
+    leaves are depth-0 positions or quiet ones. The `score` columns are the
+    point: without quiescence the engine reports a score it cannot justify,
+    because it is counting material it is about to lose.
+    """
+    for name in (names or CONTACT_POSITIONS):
+        fen = ALL_POSITIONS[name]
+        board = chess.Board(fen)
+        ref_move, ref_score, _ = search_q(chess.Board(fen), 6, quiescence=True)
+        print()
+        print(f"{name}  ({fen})")
+        print(f"  reference, depth 6 with quiescence: {board.san(ref_move)} {ref_score:+d}")
+        print(f"  {'depth':>5} | {'fixed-depth':>12} {'score':>7} | "
+              f"{'quiescence':>12} {'score':>7} | verdict")
+        for d in depth_range:
+            m1, s1, _ = search_q(chess.Board(fen), d, quiescence=False)
+            m2, s2, _ = search_q(chess.Board(fen), d, quiescence=True)
+            if m1 != ref_move and m2 == ref_move:
+                verdict = "horizon effect, fixed by quiescence"
+            elif m1 != ref_move:
+                verdict = "both disagree with reference"
+            else:
+                verdict = "-"
+            print(f"  {d:5d} | {board.san(m1):>12} {s1:+7d} | "
+                  f"{board.san(m2):>12} {s2:+7d} | {verdict}")
+
+
 def branching_factor(nodes: int, depth: int) -> float:
     """Effective branching factor: the b for which a uniform b-ary tree of this
     depth would hold this many nodes. The number alpha-beta is supposed to pull
@@ -138,6 +169,10 @@ if __name__ == "__main__":
     import sys
 
     args = sys.argv[1:]
+    if args and args[0] == "horizon":
+        rest = [a for a in args[1:] if not a.isdigit()]
+        horizon(names=rest or None)
+        raise SystemExit
     if args and args[0] == "compare":
         rest = args[1:]
         d = int(rest[0]) if rest and rest[0].isdigit() else 3

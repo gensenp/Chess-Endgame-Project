@@ -10,7 +10,7 @@ and something to be measured by.
 ```
 engine/
   evaluate.py     static evaluation: material + piece-square tables
-  search.py       minimax, alpha-beta, and alpha-beta with move ordering
+  search.py       minimax, alpha-beta, move ordering, quiescence search
 benchmark/
   positions.py    the named FEN test set
   harness.py      runs a search function, returns move / score / nodes / time
@@ -94,6 +94,26 @@ confirms the hypothesis: move ordering went from saving **9.1%** to saving
 the evaluation can now tell leaves apart (1 distinct leaf value per position
 became 21-31).
 
+Quiescence search is implemented, and with it the horizon effect is
+reproducible on demand. In `horizon_queen`, a depth-1 fixed-depth search
+plays `Qxd4+` and scores the position **+845** when the truth is +365: it is
+a queen up at its horizon and never sees `Kxd4`. Quiescence at the same depth
+plays `Qf3` and scores +345.
+
+```
+horizon_queen  (8/8/8/2k5/3r4/8/8/3QK3 w - - 0 1)
+  reference, depth 6 with quiescence: Qf3 +365
+  depth |  fixed-depth   score |   quiescence   score | verdict
+      1 |        Qxd4+    +845 |          Qf3    +345 | horizon effect, fixed by quiescence
+      2 |         Qh5+    +335 |          Qf3    +340 | horizon effect, fixed by quiescence
+      3 |          Qf3    +370 |          Qf3    +370 | -
+```
+
+It costs 1.55x the nodes on the bare endgames and 2.05x on contact material
+at depth 4. Note that it is *not* free even where no capture exists at the
+root: captures still arise deeper in the tree, which is why the bare
+endgames pay 1.55x rather than 1.00x.
+
 Not done yet: iterative deepening, transposition tables, MCTS, the notebook.
 
 ### Two things the PST result complicates
@@ -117,6 +137,11 @@ single squares can express it.
 `KPK` (won) and `KPK_draw` (drawn) are still not told apart -- see above.
 `KBNK` has a mate about 30 plies away, which no reachable depth finds, so it
 still wanders.
+
+The ten bare endgames contain no captures at the root, which is why the five
+contact-material positions were added rather than folded into the same dict:
+keeping them separate means every node count measured against `POSITIONS`
+stays comparable with the figures reported at the milestone.
 
 Alpha-beta here searches moves in whatever order `board.legal_moves` yields,
 which is close to arbitrary. Measured effective branching factor drops from

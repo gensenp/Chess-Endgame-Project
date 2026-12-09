@@ -464,3 +464,179 @@ def search_ordered(board: chess.Board, depth: int, **opts):
                 beta = min(beta, best_score)
 
     return best_move, best_score, stats.nodes
+
+
+# ---------------------------------------------------------------------------
+# Quiescence search
+# ---------------------------------------------------------------------------
+#
+# A fixed depth cutoff stops wherever the counter runs out, including halfway
+# through an exchange. Evaluating there is meaningless: the side that just
+# captured looks a rook up, and the recapture sitting one ply past the horizon
+# is invisible. That is the horizon effect, and it makes a deeper search
+# sometimes play worse than a shallower one.
+#
+# The fix is to stop only at QUIET positions. At depth 0, instead of calling
+# evaluate(), keep searching -- but captures only -- until no captures remain.
+#
+# The "stand pat" idea is what makes this terminate and stay sound. The side
+# to move is not obliged to capture, so the static evaluation is a floor on
+# what they can achieve (a ceiling, for the minimising side). If that floor
+# already beats beta, the node cuts off without generating anything.
+
+MAX_QDEPTH = 8
+
+
+def quiesce(
+    board: chess.Board,
+    alpha: int,
+    beta: int,
+    stats: SearchStats,
+    ply: int = 0,
+    qdepth: int = 0,
+) -> int:
+    """Search captures only, until the position is quiet. Returns a score.
+
+    Capture sequences are finite, so this terminates on its own; MAX_QDEPTH is
+    a guard against pathological positions rather than a correctness
+    requirement.
+    """
+    stats.nodes += 1
+
+    if board.is_game_over():
+        return terminal_score(board, ply)
+
+    stand_pat = evaluate(board)
+    if qdepth >= MAX_QDEPTH:
+        return stand_pat
+
+    captures = [m for m in board.generate_legal_captures()]
+    if not captures:
+        return stand_pat
+    captures.sort(key=lambda m: mvv_lva(board, m), reverse=True)
+
+    if board.turn == chess.WHITE:
+        if stand_pat >= beta:
+            return stand_pat          # standing pat already refutes this line
+        best = stand_pat
+        if best > alpha:
+            alpha = best
+        for move in captures:
+            board.push(move)
+            score = quiesce(board, alpha, beta, stats, ply + 1, qdepth + 1)
+            board.pop()
+            if score > best:
+                best = score
+            if best >= beta:
+                return best
+            if best > alpha:
+                alpha = best
+        return best
+
+    if stand_pat <= alpha:
+        return stand_pat
+    best = stand_pat
+    if best < beta:
+        beta = best
+    for move in captures:
+        board.push(move)
+        score = quiesce(board, alpha, beta, stats, ply + 1, qdepth + 1)
+        board.pop()
+        if score < best:
+            best = score
+        if best <= alpha:
+            return best
+        if best < beta:
+            beta = best
+    return best
+
+
+def alphabeta_q(
+    board: chess.Board,
+    depth: int,
+    stats: SearchStats,
+    ply: int = 0,
+    alpha: int = -INFINITY,
+    beta: int = INFINITY,
+    killers=None,
+    opts: dict = None,
+    quiescence: bool = True,
+) -> int:
+    """Ordered alpha-beta whose leaves are quiet positions, not depth-0 ones.
+
+    Identical to alphabeta_ordered() except for the single line at depth 0.
+    Keeping both lets the horizon effect be demonstrated as a controlled
+    before-and-after on the same position at the same depth.
+    """
+    stats.nodes += 1
+    opts = opts or {}
+
+    if board.is_game_over():
+        return terminal_score(board, ply)
+    if depth == 0:
+        return quiesce(board, alpha, beta, stats, ply) if quiescence else evaluate(board)
+
+    moves = order_moves(board, list(board.legal_moves), ply, killers, **opts)
+
+    if board.turn == chess.WHITE:
+        value = -INFINITY
+        for move in moves:
+            board.push(move)
+            score = alphabeta_q(board, depth - 1, stats, ply + 1, alpha, beta, killers, opts, quiescence)
+            board.pop()
+            if score > value:
+                value = score
+            if value >= beta:
+                if killers is not None and not board.is_capture(move):
+                    killers.add(ply, move)
+                return value
+            if value > alpha:
+                alpha = value
+        return value
+
+    value = INFINITY
+    for move in moves:
+        board.push(move)
+        score = alphabeta_q(board, depth - 1, stats, ply + 1, alpha, beta, killers, opts, quiescence)
+        board.pop()
+        if score < value:
+            value = score
+        if value <= alpha:
+            if killers is not None and not board.is_capture(move):
+                killers.add(ply, move)
+            return value
+        if value < beta:
+            beta = value
+    return value
+
+
+def search_q(board: chess.Board, depth: int, quiescence: bool = True, **opts):
+    """Ordered alpha-beta with optional quiescence. Returns (move, score, nodes)."""
+    if depth < 1:
+        raise ValueError(f"depth must be at least 1, got {depth}")
+
+    stats = SearchStats()
+    stats.nodes += 1
+    board = board.copy()
+    if board.is_game_over():
+        return None, terminal_score(board, 0), stats.nodes
+
+    killers = Killers()
+    white = board.turn == chess.WHITE
+    best_move = None
+    alpha, beta = -INFINITY, INFINITY
+    best = -INFINITY if white else INFINITY
+
+    for move in order_moves(board, list(board.legal_moves), 0, killers, **opts):
+        board.push(move)
+        score = alphabeta_q(board, depth - 1, stats, 1, alpha, beta, killers, opts, quiescence)
+        board.pop()
+        if white:
+            if score > best:
+                best, best_move = score, move
+                alpha = max(alpha, best)
+        else:
+            if score < best:
+                best, best_move = score, move
+                beta = min(beta, best)
+    return best_move, best, stats.nodes

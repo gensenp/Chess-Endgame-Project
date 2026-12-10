@@ -1,2 +1,9 @@
 chess>=1.11
 matplotlib>=3.8
+
+# notebook deliverable (build + execute + PDF export)
+nbformat>=5.9
+nbclient>=0.9
+nbconvert>=7.10
+ipykernel>=6.29
+playwright>=1.40

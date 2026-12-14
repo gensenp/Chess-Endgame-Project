@@ -640,3 +640,170 @@ def search_q(board: chess.Board, depth: int, quiescence: bool = True, **opts):
                 best, best_move = score, move
                 beta = min(beta, best)
     return best_move, best, stats.nodes
+
+
+# ---------------------------------------------------------------------------
+# Transposition table search
+# ---------------------------------------------------------------------------
+#
+# Everything above treats the search space as a tree. It is not: endgame
+# pieces shuffle around a small board, so the same position is reached by
+# many move orders and alpha-beta re-expands it every time. engine/ttable.py
+# caches what the search concluded about a position, keyed by its Zobrist
+# hash, so the second arrival can reuse the first one's work.
+#
+# Two things make this more than a memo table.
+#
+# First, a cut-off branch yields a BOUND, not a value -- "at least 300" or
+# "at most 300" -- so each entry records which of the three it holds and a
+# probe may only reuse it when that bound settles the current window.
+#
+# Second, the stored move is useful even when the stored value is not. An
+# entry searched to a shallower depth cannot be trusted for its score, but
+# the move it found best is still the best ordering hint available, better
+# than MVV-LVA or a killer. That alone prunes a great deal.
+#
+# Note where the probe sits: AFTER the game-over and depth-0 checks, not
+# before them. Terminal positions are never stored, so probing first could
+# hand back a cached score for a position that is actually checkmate. The
+# cost of that ordering is real -- is_game_over() was already measured at
+# 54% of runtime, and the table cannot save any of it.
+
+from engine.ttable import TranspositionTable, EXACT, LOWER, UPPER  # noqa: E402
+
+
+def alphabeta_tt(
+    board: chess.Board,
+    depth: int,
+    stats: SearchStats,
+    tt: TranspositionTable,
+    ply: int = 0,
+    alpha: int = -INFINITY,
+    beta: int = INFINITY,
+    killers=None,
+    opts: dict = None,
+) -> int:
+    """Ordered alpha-beta with a transposition table. Same value as minimax."""
+    stats.nodes += 1
+    opts = opts or {}
+
+    if board.is_game_over():
+        return terminal_score(board, ply)
+    if depth == 0:
+        return evaluate(board)
+
+    alpha_orig, beta_orig = alpha, beta
+
+    cached, tt_move = tt.probe(board, depth, alpha, beta, ply)
+    if cached is not None:
+        return cached
+
+    moves = order_moves(board, list(board.legal_moves), ply, killers, **opts)
+    if tt_move is not None:
+        # The table's move goes first whatever the heuristics said. It is
+        # the only ordering hint derived from an actual search of this
+        # exact position rather than from a general rule about chess.
+        try:
+            moves.remove(tt_move)
+            moves.insert(0, tt_move)
+        except ValueError:
+            pass    # entry came from a colliding position; ignore its move
+
+    best_move = None
+
+    if board.turn == chess.WHITE:
+        value = -INFINITY
+        for move in moves:
+            board.push(move)
+            score = alphabeta_tt(board, depth - 1, stats, tt, ply + 1,
+                                 alpha, beta, killers, opts)
+            board.pop()
+            if score > value:
+                value, best_move = score, move
+            if value >= beta:
+                if killers is not None and not board.is_capture(move):
+                    killers.add(ply, move)
+                tt.store(board, depth, value, LOWER, move, ply)
+                return value
+            if value > alpha:
+                alpha = value
+    else:
+        value = INFINITY
+        for move in moves:
+            board.push(move)
+            score = alphabeta_tt(board, depth - 1, stats, tt, ply + 1,
+                                 alpha, beta, killers, opts)
+            board.pop()
+            if score < value:
+                value, best_move = score, move
+            if value <= alpha:
+                if killers is not None and not board.is_capture(move):
+                    killers.add(ply, move)
+                tt.store(board, depth, value, UPPER, move, ply)
+                return value
+            if value < beta:
+                beta = value
+
+    # No cutoff. Which of the three kinds of result this is depends on
+    # where the value landed relative to the window we were GIVEN, not the
+    # window as the loop narrowed it. Because scores here are absolute
+    # (always White's point of view), this test reads the same at a MAX
+    # node and a MIN node.
+    if value <= alpha_orig:
+        flag = UPPER
+    elif value >= beta_orig:
+        flag = LOWER
+    else:
+        flag = EXACT
+    tt.store(board, depth, value, flag, best_move, ply)
+    return value
+
+
+def search_tt(board: chess.Board, depth: int, tt: TranspositionTable = None, **opts):
+    """Ordered alpha-beta + transposition table. Returns (move, score, nodes).
+
+    Pass an existing `tt` to keep entries across calls (what an engine
+    playing a game would do). The default is a fresh table per search,
+    which is what the benchmarks use so that a node count measures one
+    search rather than whatever happened to be left over from the last.
+    """
+    if depth < 1:
+        raise ValueError(f"depth must be at least 1, got {depth}")
+
+    if tt is None:
+        tt = TranspositionTable()
+
+    stats = SearchStats()
+    stats.nodes += 1
+    board = board.copy()
+
+    if board.is_game_over():
+        return None, terminal_score(board, 0), stats.nodes
+
+    killers = Killers()
+    white_to_move = board.turn == chess.WHITE
+    best_move = None
+    alpha, beta = -INFINITY, INFINITY
+    best_score = -INFINITY if white_to_move else INFINITY
+
+    _, tt_move = tt.probe(board, depth, alpha, beta, 0)
+    moves = order_moves(board, list(board.legal_moves), 0, killers, **opts)
+    if tt_move is not None and tt_move in moves:
+        moves.remove(tt_move)
+        moves.insert(0, tt_move)
+
+    for move in moves:
+        board.push(move)
+        score = alphabeta_tt(board, depth - 1, stats, tt, 1, alpha, beta, killers, opts)
+        board.pop()
+        if white_to_move:
+            if score > best_score:
+                best_score, best_move = score, move
+                alpha = max(alpha, best_score)
+        else:
+            if score < best_score:
+                best_score, best_move = score, move
+                beta = min(beta, best_score)
+
+    tt.store(board, depth, best_score, EXACT, best_move, 0)
+    return best_move, best_score, stats.nodes
